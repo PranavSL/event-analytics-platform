@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        module: [producer, consumer]
+        module: [producer, consumer, api]
     defaults:
       run:
         working-directory: ${{ matrix.module }}
