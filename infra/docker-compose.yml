@@ -1,7 +1,22 @@
+# Shared settings of the three Spring apps.
+# MaxRAMPercentage is relative to mem_limit. TieredStopAtLevel=1 compiles faster but optimizes less: these apps
+# mostly wait for I/O, and starting everything at once is limited by CPU.
+x-spring-app: &spring-app
+  mem_limit: 384m
+
+x-spring-env: &spring-env
+  TZ: UTC
+  JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=60 -XX:TieredStopAtLevel=1
+
+x-health-timing: &health-timing
+  interval: 5s
+  timeout: 10s
+  retries: 12
+  start_period: 60s
+
 services:
   kafka:
     image: apache/kafka:3.8.1
-    container_name: kafka
     ports:
       - "9092:9092"
     environment:
@@ -17,44 +32,100 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"   # kafka-init creates the topics
+      # With a single broker nothing can take over, so don't give up leadership when the machine stalls for a moment.
+      KAFKA_BROKER_SESSION_TIMEOUT_MS: 60000
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_HEAP_OPTS: -Xms512m -Xmx512m
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    mem_limit: 1g
     healthcheck:
       test: ["CMD", "nc", "-z", "localhost", "9092"]
       interval: 5s
       timeout: 3s
       retries: 24
 
-  # Creates the topic before Spark subscribes to it. Same settings as KafkaErrorHandlingConfig in the consumer.
+  # Creates the topics before anything uses them. Same settings as KafkaErrorHandlingConfig in the consumer.
   kafka-init:
     image: apache/kafka:3.8.1
     depends_on:
       kafka:
         condition: service_healthy
-    entrypoint: ["/opt/kafka/bin/kafka-topics.sh"]
-    command: >
-      --bootstrap-server kafka:19092 --create --if-not-exists
-      --topic wikimedia.recentchange --partitions 3 --replication-factor 1
+    entrypoint: ["/bin/bash", "-ec"]
+    command:
+      - |
+        create() {
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists \
+            --topic "$$1" --partitions "$$2" --replication-factor 1
+        }
+        create wikimedia.recentchange 3
+        create wikimedia.recentchange.dlt 1
 
   producer:
+    <<: *spring-app
     build: ../producer
-    container_name: producer
     depends_on:
       kafka-init:
         condition: service_completed_successfully
     environment:
-      TZ: UTC
+      <<: *spring-env
       SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:19092
+    healthcheck:
+      <<: *health-timing
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8082/actuator/health"]
+
+  consumer:
+    <<: *spring-app
+    build: ../consumer
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      db-roles:
+        condition: service_completed_successfully
+    environment:
+      <<: *spring-env
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:19092
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/analytics
+      SPRING_DATASOURCE_USERNAME: analytics
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-analytics}
+    healthcheck:
+      <<: *health-timing
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8083/actuator/health"]
+
+  api:
+    <<: *spring-app
+    build: ../api
+    depends_on:
+      consumer:   # creates wiki_events
+        condition: service_healthy
+    ports:
+      - "8081:8081"
+    environment:
+      <<: *spring-env
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/analytics
+      DB_PASSWORD: ${API_DB_PASSWORD:?copy infra/.env.example to infra/.env}
+    healthcheck:
+      <<: *health-timing
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8081/actuator/health"]
 
   postgres:
     image: postgres:16
-    container_name: postgres
     ports:
-      - "5432:5432"
+      - "${POSTGRES_HOST_PORT:-5433}:5432"
     environment:
       POSTGRES_DB: analytics
       POSTGRES_USER: analytics
-      POSTGRES_PASSWORD: analytics
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-analytics}
+      # For readonly-roles.sh, which runs here when the volume is new
+      PGDATABASE: analytics
+      PGUSER: analytics
+      GRAFANA_DB_PASSWORD: ${GRAFANA_DB_PASSWORD:?copy infra/.env.example to infra/.env}
+      API_DB_PASSWORD: ${API_DB_PASSWORD:?copy infra/.env.example to infra/.env}
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - ./postgres/readonly-roles.sh:/docker-entrypoint-initdb.d/readonly-roles.sh:ro
+    mem_limit: 512m
     healthcheck:
       # Over TCP on purpose: the temporary server that runs during first-time setup only has a socket.
       test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "analytics", "-d", "analytics"]
@@ -62,7 +133,7 @@ services:
       timeout: 3s
       retries: 24
 
-  # Runs on every `up`, so it also covers existing volumes and changed passwords.
+  # Runs on every `up`, so it also covers existing volumes (where init scripts never run) and changed passwords.
   db-roles:
     image: postgres:16
     depends_on:
@@ -72,15 +143,15 @@ services:
       PGHOST: postgres
       PGDATABASE: analytics
       PGUSER: analytics
-      PGPASSWORD: analytics
+      PGPASSWORD: ${POSTGRES_PASSWORD:-analytics}
       GRAFANA_DB_PASSWORD: ${GRAFANA_DB_PASSWORD:?copy infra/.env.example to infra/.env}
+      API_DB_PASSWORD: ${API_DB_PASSWORD:?copy infra/.env.example to infra/.env}
     volumes:
-      - ./postgres/grafana-reader.sh:/grafana-reader.sh:ro
-    entrypoint: ["sh", "/grafana-reader.sh"]
+      - ./postgres/readonly-roles.sh:/readonly-roles.sh:ro
+    entrypoint: ["sh", "/readonly-roles.sh"]
 
   grafana:
     image: grafana/grafana:13.4.1
-    container_name: grafana
     depends_on:
       db-roles:
         condition: service_completed_successfully
@@ -92,12 +163,18 @@ services:
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
       GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/wiki-overview.json
+      GF_DATABASE_WAL: "true"   # makes the hundreds of migrations on the first start faster
       GF_PLUGINS_PREINSTALL_AUTO_UPDATE: "false"   # keep the plugin versions of the pinned image
     volumes:
       - ./grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
       - ./grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
       - ./grafana/dashboards:/etc/grafana/dashboards:ro
       - grafana-data:/var/lib/grafana
+    mem_limit: 512m
+    healthcheck:
+      <<: *health-timing
+      start_period: 180s   # the first start creates Grafana's own database
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/api/health"]
 
   kafka-ui:
     image: provectuslabs/kafka-ui:latest
@@ -106,17 +183,24 @@ services:
     environment:
       KAFKA_CLUSTERS_0_NAME: local
       KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:19092
-    depends_on:
-      - kafka
-
-  spark-job:
-    build: ../spark-jobs
-    container_name: spark-job
+      JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=60 -XX:TieredStopAtLevel=1
     depends_on:
       kafka-init:
         condition: service_completed_successfully
-      postgres:
-        condition: service_healthy
+    mem_limit: 512m
+    healthcheck:   # this image has wget but no curl
+      <<: *health-timing
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/actuator/health"]
+
+  spark-job:
+    build: ../spark-jobs
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      db-roles:
+        condition: service_completed_successfully
+      consumer:   # the job itself waits until the consumer has created wiki_events
+        condition: service_started
     environment:
       TZ: UTC
       KAFKA_BOOTSTRAP: kafka:19092
@@ -125,14 +209,17 @@ services:
       PG_HOST: postgres
       PG_DB: analytics
       PG_USER: analytics
-      PG_PASSWORD: analytics
+      PG_PASSWORD: ${POSTGRES_PASSWORD:-analytics}
       CHECKPOINT_DIR: /checkpoints/wiki_stats_1m
     volumes:
       - spark-checkpoints:/checkpoints
-      - spark-ivy:/ivy
+    mem_limit: 1536m   # the heap is set with --driver-memory in the Dockerfile
+    healthcheck:
+      <<: *health-timing
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:4040/api/v1/applications"]
 
 volumes:
+  kafka-data:
   pgdata:
   spark-checkpoints:
-  spark-ivy:
   grafana-data:

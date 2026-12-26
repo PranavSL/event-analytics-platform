@@ -5,7 +5,7 @@ spring:
   application:
     name: api
   datasource:
-    url: jdbc:postgresql://localhost:5432/analytics
+    url: jdbc:postgresql://localhost:5433/analytics
     username: api_reader
     password: ${DB_PASSWORD:api_reader}
   mvc:

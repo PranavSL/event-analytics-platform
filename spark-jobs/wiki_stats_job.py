@@ -1,4 +1,5 @@
 import os
+import time
 
 import psycopg2
 from psycopg2.extras import execute_values
@@ -104,20 +105,37 @@ def write_batch(batch_df: DataFrame, batch_id: int) -> None:
     print(f"batch {batch_id}: upserted {len(rows)} window rows", flush=True)
 
 
-def main() -> None:
+def create_table(timeout_seconds: int = 300) -> None:
+    """Creates wiki_stats_1m once the consumer's Flyway migration has created wiki_events.
+
+    If Flyway finds another table in a new database first, it skips V1 and wiki_events is never created.
+    """
+    deadline = time.monotonic() + timeout_seconds
     conn = psycopg2.connect(**PG)
     try:
-        with conn, conn.cursor() as cur:
-            cur.execute(DDL)
+        while True:
+            with conn, conn.cursor() as cur:
+                cur.execute("SELECT to_regclass('public.wiki_events') IS NOT NULL")
+                if cur.fetchone()[0]:
+                    cur.execute(DDL)
+                    return
+            if time.monotonic() > deadline:
+                raise TimeoutError("wiki_events does not exist. Is the consumer running?")
+            print("waiting for the consumer to create wiki_events", flush=True)
+            time.sleep(2)
     finally:
         conn.close()
 
+
+def main() -> None:
     spark = (
         SparkSession.builder.appName("wiki-stats-1m")
         .config("spark.sql.session.timeZone", "UTC")
         .getOrCreate()
     )
     spark.sparkContext.setLogLevel("WARN")
+
+    create_table()
 
     raw = (
         spark.readStream.format("kafka")

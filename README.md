@@ -8,16 +8,27 @@ Wikimedia SSE → Spring Boot producer → Kafka → Spring Boot consumer → Po
 
 ## Run locally
     cd infra
-    cp .env.example .env     # first time only, then set both passwords
-    docker compose up -d
+    cp .env.example .env     # first time only, then set the passwords
+    docker compose up -d --build
 
-This starts Kafka, the producer, the Spark job, Postgres and Grafana. Every `docker compose` command needs `.env`.
-The producer runs in Docker, so don't also start it from the IDE: every event would be counted twice.
-After changing producer code, run `docker compose up -d --build producer`.
+This starts everything. Once the images are built, allow about 3 minutes, then check
+http://localhost:8081/api/v1/pipeline/freshness. Every `docker compose` command needs `.env`.
+After changing the code of one app, run `docker compose up -d --build <service>`.
+
+`docker compose down` keeps all data. `docker compose down -v` deletes it.
+
+### Running the apps in the IDE
+    docker compose up -d kafka postgres kafka-ui
+
+- `kafka-ui` also triggers the job that creates the topics. Kafka does not create topics by itself.
+- Postgres is on `localhost:5433`, not 5432, so it can't be confused with a Postgres installed on the host.
+- The API needs `DB_PASSWORD` set to the value of `API_DB_PASSWORD`. The consumer needs
+  `SPRING_DATASOURCE_PASSWORD` if `POSTGRES_PASSWORD` is not `analytics`.
+- Don't run an app in the IDE and in Docker at the same time. Two producers count every event twice.
 
 ## Dashboard
 http://localhost:3000 shows the Grafana dashboard without a login: bots vs humans, a 3σ band, top wikis and pipeline
-lag. On the first start the panels show an error until Spark has created its table, which can take a few minutes. The
+lag. On the first start the panels show an error until Spark has created its table, which can take about 3 minutes. The
 3σ band needs 30 minutes of data.
 
 The datasource and dashboard are loaded from `infra/grafana/`. To change the dashboard, edit the JSON file there;
