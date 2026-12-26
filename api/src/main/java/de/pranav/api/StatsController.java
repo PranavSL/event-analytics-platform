@@ -1,9 +1,12 @@
 package de.pranav.api;
 
+import de.pranav.api.Dtos.Anomaly;
 import de.pranav.api.Dtos.EditorStat;
 import de.pranav.api.Dtos.Freshness;
 import de.pranav.api.Dtos.MinuteStat;
 import de.pranav.api.Dtos.WikiStat;
+import jakarta.validation.constraints.DecimalMax;
+import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -11,6 +14,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.math.BigDecimal;
 import java.util.List;
 
 @RestController
@@ -37,6 +41,13 @@ public class StatsController {
             @RequestParam(defaultValue = "10") @Min(1) @Max(100) int limit,
             @RequestParam(defaultValue = "true") boolean includeBots) {
         return repository.topWikis(minutes, limit, includeBots);
+    }
+
+    @GetMapping("/stats/anomalies")
+    public List<Anomaly> anomalies(
+            @RequestParam(defaultValue = "180") @Min(1) @Max(1440) int minutes,
+            @RequestParam(defaultValue = "3.0") @DecimalMin("1.0") @DecimalMax("10.0") BigDecimal threshold) {
+        return repository.anomalies(minutes, threshold);
     }
 
     @GetMapping("/events/top-editors")
