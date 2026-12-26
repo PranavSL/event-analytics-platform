@@ -1,0 +1,21 @@
+apiVersion: 1
+
+datasources:
+  - name: Analytics Postgres
+    uid: analytics-postgres
+    type: grafana-postgresql-datasource
+    access: proxy
+    url: postgres:5432
+    user: grafana_reader
+    isDefault: true
+    editable: false
+    jsonData:
+      database: analytics
+      sslmode: disable
+      postgresVersion: 1600
+      timeInterval: 1m
+      maxOpenConns: 10
+      maxIdleConns: 5
+    secureJsonData:
+      # No braces: with ${...} Grafana expands a "$" inside the password a second time.
+      password: $GRAFANA_DB_PASSWORD
