@@ -1,11 +1,14 @@
 package de.pranav.api;
 
+import de.pranav.api.Dtos.Anomaly;
+import de.pranav.api.Dtos.Direction;
 import de.pranav.api.Dtos.EditorStat;
 import de.pranav.api.Dtos.MinuteStat;
 import de.pranav.api.Dtos.WikiStat;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
+import java.math.BigDecimal;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
@@ -79,6 +82,56 @@ public class StatsRepository {
                 (rs, i) -> new EditorStat(rs.getString("username"), rs.getLong("edits"),
                         rs.getLong("bytes_changed")),
                 minutes, limit);
+    }
+
+    /**
+     * Rolling z-score of each minute against the 60 minutes before it.
+     * Missing minutes after the first recorded one count as zero in the mean and stddev, but not towards
+     * the 30 required baseline points. Otherwise normal traffic after a long outage would look like spikes.
+     * The newest 3 minutes are skipped because Spark may still be updating them.
+     * A perfectly flat baseline (stddev 0) gives no verdict.
+     */
+    public List<Anomaly> anomalies(int minutes, BigDecimal threshold) {
+        return jdbc.query("""
+                WITH series AS (
+                    SELECT m.minute,
+                           coalesce(sum(s.event_count), 0)::bigint AS events,
+                           count(s.window_start) > 0 AS recorded
+                    FROM generate_series(
+                             greatest(date_trunc('minute', now()) - (? + 60) * interval '1 minute',
+                                      (SELECT min(window_start) FROM wiki_stats_1m)),
+                             date_trunc('minute', now()) - interval '3 minutes',
+                             interval '1 minute') AS m(minute)
+                    LEFT JOIN wiki_stats_1m s
+                           ON s.window_start = m.minute
+                          -- redundant for the result; lets Postgres range-scan the primary key
+                          AND s.window_start >= date_trunc('minute', now()) - (? + 60) * interval '1 minute'
+                    GROUP BY m.minute
+                ), baseline AS (
+                    SELECT minute, events,
+                           count(*) FILTER (WHERE recorded) OVER w AS points,
+                           avg(events) OVER w AS mean,
+                           stddev_samp(events) OVER w AS std
+                    FROM series
+                    WINDOW w AS (ORDER BY minute ROWS BETWEEN 60 PRECEDING AND 1 PRECEDING)
+                ), scored AS (
+                    SELECT minute, events, mean, std, (events - mean) / nullif(std, 0) AS z
+                    FROM baseline
+                    WHERE points >= 30
+                      AND minute >= now() - ? * interval '1 minute'
+                )
+                SELECT minute, events, mean, std, z
+                FROM scored
+                WHERE abs(z) >= ?
+                ORDER BY minute
+                """,
+                (rs, i) -> {
+                    double z = rs.getDouble("z");
+                    return new Anomaly(rs.getTimestamp("minute").toInstant(), rs.getLong("events"),
+                            rs.getDouble("mean"), rs.getDouble("std"), z,
+                            z > 0 ? Direction.SPIKE : Direction.DROP);
+                },
+                minutes, minutes, minutes, threshold);
     }
 
     /** Lag is computed with the database clock, so there is no clock skew between machines. */
