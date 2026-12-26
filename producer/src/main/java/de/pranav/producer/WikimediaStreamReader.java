@@ -15,6 +15,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.time.Instant;
 import java.util.concurrent.atomic.AtomicLong;
 
 @Service
@@ -33,6 +34,7 @@ public class WikimediaStreamReader {
     private final AtomicLong sent = new AtomicLong();
     private final AtomicLong failed = new AtomicLong();
     private volatile boolean running = true;
+    private volatile Instant lastSuccessfulSend;
 
     public WikimediaStreamReader(KafkaTemplate<String, String> kafka,
                                  @Value("${app.topic}") String topic,
@@ -42,6 +44,11 @@ public class WikimediaStreamReader {
         this.topic = topic;
         this.streamUrl = streamUrl;
         this.userAgent = userAgent;
+    }
+
+    /** When Kafka last acknowledged an event, or null if that has not happened yet. */
+    public Instant lastSuccessfulSend() {
+        return lastSuccessfulSend;
     }
 
     @EventListener(ApplicationReadyEvent.class)
@@ -100,6 +107,8 @@ public class WikimediaStreamReader {
                 if (ex != null) {
                     failed.incrementAndGet();
                     log.error("Send failed: {}", ex.getMessage());
+                } else {
+                    lastSuccessfulSend = Instant.now();
                 }
             });
 

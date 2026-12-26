@@ -1,12 +1,15 @@
+server:
+    port: 8083
+
 spring:
     main:
         keep-alive: true
     application:
         name: consumer
     datasource:
-        url: jdbc:postgresql://localhost:5432/analytics
-        username: postgres
-        password: root
+        url: jdbc:postgresql://localhost:5433/analytics
+        username: analytics
+        password: analytics
         hikari:
             connection-timeout: 2000
     flyway:
@@ -20,6 +23,12 @@ spring:
             max-poll-records: 500
             key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
             value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+
+management:
+    endpoints:
+        web:
+            exposure:
+                include: health
 
 app:
     topic: wikimedia.recentchange

@@ -5,6 +5,7 @@ import org.springframework.kafka.core.KafkaTemplate;
 
 import java.util.concurrent.CompletableFuture;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -25,6 +26,19 @@ class WikimediaStreamReaderTest {
         reader.handleLine("data: " + json);
 
         verify(kafka).send("test-topic", "enwiki", json);
+    }
+
+    @Test
+    void recordsOnlySuccessfulSends() {
+        when(kafka.send(anyString(), any(), any()))
+                .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("broker down")))
+                .thenReturn(CompletableFuture.completedFuture(null));
+
+        reader.handleLine("data: {\"wiki\":\"enwiki\"}");
+        assertThat(reader.lastSuccessfulSend()).isNull();
+
+        reader.handleLine("data: {\"wiki\":\"enwiki\"}");
+        assertThat(reader.lastSuccessfulSend()).isNotNull();
     }
 
     @Test

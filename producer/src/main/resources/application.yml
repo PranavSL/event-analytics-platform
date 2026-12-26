@@ -1,3 +1,6 @@
+server:
+  port: 8082
+
 spring:
   main:
     keep-alive: true
@@ -15,7 +18,15 @@ spring:
         linger.ms: 20
         batch.size: 32768
 
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+
 app:
+  health:
+    max-silence: 60s
   topic: wikimedia.recentchange
   stream-url: https://stream.wikimedia.org/v2/stream/recentchange
   user-agent: event-analytics-learning/0.1 (pranavlohote20@gmail.com)
