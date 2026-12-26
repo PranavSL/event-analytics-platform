@@ -17,6 +17,32 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+    healthcheck:
+      test: ["CMD", "nc", "-z", "localhost", "9092"]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+
+  # Creates the topic before Spark subscribes to it. Same settings as KafkaErrorHandlingConfig in the consumer.
+  kafka-init:
+    image: apache/kafka:3.8.1
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/opt/kafka/bin/kafka-topics.sh"]
+    command: >
+      --bootstrap-server kafka:19092 --create --if-not-exists
+      --topic wikimedia.recentchange --partitions 3 --replication-factor 1
+
+  producer:
+    build: ../producer
+    container_name: producer
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    environment:
+      TZ: UTC
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:19092
 
   postgres:
     image: postgres:16
@@ -29,6 +55,49 @@ services:
       POSTGRES_PASSWORD: analytics
     volumes:
       - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      # Over TCP on purpose: the temporary server that runs during first-time setup only has a socket.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "analytics", "-d", "analytics"]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+
+  # Runs on every `up`, so it also covers existing volumes and changed passwords.
+  db-roles:
+    image: postgres:16
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGDATABASE: analytics
+      PGUSER: analytics
+      PGPASSWORD: analytics
+      GRAFANA_DB_PASSWORD: ${GRAFANA_DB_PASSWORD:?copy infra/.env.example to infra/.env}
+    volumes:
+      - ./postgres/grafana-reader.sh:/grafana-reader.sh:ro
+    entrypoint: ["sh", "/grafana-reader.sh"]
+
+  grafana:
+    image: grafana/grafana:13.4.1
+    container_name: grafana
+    depends_on:
+      db-roles:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:3000:3000"   # local only, because viewing needs no login
+    environment:
+      GRAFANA_DB_PASSWORD: ${GRAFANA_DB_PASSWORD:?copy infra/.env.example to infra/.env}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?copy infra/.env.example to infra/.env}
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/wiki-overview.json
+      GF_PLUGINS_PREINSTALL_AUTO_UPDATE: "false"   # keep the plugin versions of the pinned image
+    volumes:
+      - ./grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
 
   kafka-ui:
     image: provectuslabs/kafka-ui:latest
@@ -44,8 +113,10 @@ services:
     build: ../spark-jobs
     container_name: spark-job
     depends_on:
-      - kafka
-      - postgres
+      kafka-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
     environment:
       TZ: UTC
       KAFKA_BOOTSTRAP: kafka:19092
@@ -64,3 +135,4 @@ volumes:
   pgdata:
   spark-checkpoints:
   spark-ivy:
+  grafana-data:

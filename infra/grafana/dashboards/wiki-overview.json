@@ -1,0 +1,392 @@
+{
+  "uid": "wiki-overview",
+  "title": "Wikimedia overview",
+  "tags": [
+    "event-analytics"
+  ],
+  "timezone": "utc",
+  "editable": false,
+  "schemaVersion": 41,
+  "version": 1,
+  "refresh": "10s",
+  "time": {
+    "from": "now-3h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Pipeline lag",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "analytics-postgres"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 6,
+        "h": 8
+      },
+      "description": "Seconds since the end of the newest one-minute window. Green: under 60. Yellow: 60 to 119. Red: 120 or more, or no data.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix: s",
+          "decimals": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#0aac23",
+                "value": null
+              },
+              {
+                "color": "#fbb315",
+                "value": 60
+              },
+              {
+                "color": "#dc3c3d",
+                "value": 120
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "text": "No data",
+                  "color": "#dc3c3d",
+                  "index": 0
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "analytics-postgres"
+          },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "SELECT greatest(extract(epoch FROM now() - (max(window_start) + interval '1 minute')), 0)::float8 AS \"Lag\"\nFROM wiki_stats_1m"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "barchart",
+      "title": "Top 10 wikis, last hour",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "analytics-postgres"
+      },
+      "gridPos": {
+        "x": 6,
+        "y": 0,
+        "w": 18,
+        "h": 8
+      },
+      "description": "Always the last 60 minutes, whatever time range is selected.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "decimals": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#3987e5"
+          },
+          "custom": {
+            "fillOpacity": 100,
+            "lineWidth": 0
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "xField": "Wiki",
+        "showValue": "always",
+        "barWidth": 0.7,
+        "barRadius": 0.2,
+        "legend": {
+          "showLegend": false,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "analytics-postgres"
+          },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "SELECT wiki AS \"Wiki\", sum(event_count)::float8 AS \"Events\"\nFROM wiki_stats_1m\nWHERE window_start >= now() - interval '1 hour'\nGROUP BY wiki\nORDER BY 2 DESC\nLIMIT 10"
+        }
+      ]
+    },
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Events per minute: bots vs humans",
+      "description": "Missing minutes count as zero. The newest 2 minutes are left out because they are still filling up.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "analytics-postgres"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 24,
+        "h": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "decimals": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Humans"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#3987e5"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Bots"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#d95926"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "analytics-postgres"
+          },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "time_series",
+          "rawSql": "SELECT m.minute AS \"time\",\n       coalesce(sum(s.event_count) FILTER (WHERE NOT s.is_bot), 0)::float8 AS \"Humans\",\n       coalesce(sum(s.event_count) FILTER (WHERE s.is_bot), 0)::float8 AS \"Bots\"\nFROM generate_series(\n         greatest(date_trunc('minute', $__timeFrom()::timestamptz), (SELECT min(window_start) FROM wiki_stats_1m)),\n         least($__timeTo()::timestamptz, date_trunc('minute', now()) - interval '2 minutes'),\n         interval '1 minute') AS m(minute)\nLEFT JOIN wiki_stats_1m s\n       ON s.window_start = m.minute\n      AND s.window_start >= date_trunc('minute', $__timeFrom()::timestamptz)\nGROUP BY m.minute\nORDER BY m.minute"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Events per minute with 3σ band",
+      "description": "Mean and standard deviation of the previous 60 minutes, as in /api/v1/stats/anomalies. The band needs 30 recorded minutes. The newest 3 minutes are left out.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "analytics-postgres"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 17,
+        "w": 24,
+        "h": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "decimals": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Events"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#3987e5"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Mean"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#8e8e8e"
+                }
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    8,
+                    6
+                  ]
+                }
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Mean + 3σ"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#8e8e8e"
+                }
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 0
+              },
+              {
+                "id": "custom.fillBelowTo",
+                "value": "Mean - 3σ"
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 20
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Mean - 3σ"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#8e8e8e"
+                }
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 0
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "analytics-postgres"
+          },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "time_series",
+          "rawSql": "WITH series AS (\n    SELECT m.minute,\n           coalesce(sum(s.event_count), 0)::bigint AS events,\n           count(s.window_start) > 0 AS recorded\n    FROM generate_series(\n             greatest(date_trunc('minute', $__timeFrom()::timestamptz) - interval '60 minutes',\n                      (SELECT min(window_start) FROM wiki_stats_1m)),\n             least($__timeTo()::timestamptz, date_trunc('minute', now()) - interval '3 minutes'),\n             interval '1 minute') AS m(minute)\n    LEFT JOIN wiki_stats_1m s\n           ON s.window_start = m.minute\n          AND s.window_start >= date_trunc('minute', $__timeFrom()::timestamptz) - interval '60 minutes'\n    GROUP BY m.minute\n), baseline AS (\n    SELECT minute, events,\n           count(*) FILTER (WHERE recorded) OVER w AS points,\n           avg(events) OVER w AS mean,\n           stddev_samp(events) OVER w AS std\n    FROM series\n    WINDOW w AS (ORDER BY minute ROWS BETWEEN 60 PRECEDING AND 1 PRECEDING)\n)\nSELECT minute AS \"time\",\n       events::float8 AS \"Events\",\n       (CASE WHEN points >= 30 THEN mean END)::float8 AS \"Mean\",\n       (CASE WHEN points >= 30 THEN mean + 3 * std END)::float8 AS \"Mean + 3σ\",\n       (CASE WHEN points >= 30 THEN greatest(mean - 3 * std, 0) END)::float8 AS \"Mean - 3σ\"\nFROM baseline\nWHERE minute >= $__timeFrom()::timestamptz\nORDER BY minute"
+        }
+      ]
+    }
+  ]
+}
