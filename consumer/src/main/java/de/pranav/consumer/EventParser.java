@@ -8,6 +8,7 @@ import org.springframework.stereotype.Component;
 
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
+import java.util.Optional;
 import java.util.UUID;
 
 @Component
@@ -15,7 +16,8 @@ public class EventParser {
 
     private final ObjectMapper mapper = new ObjectMapper();
 
-    public WikiEvent parse(String json) {
+    /** @return the event, or empty for Wikimedia's synthetic canary events, which carry no real data */
+    public Optional<WikiEvent> parse(String json) {
         if (json == null) {
             throw new InvalidEventException("NULL_VALUE", "record has no value");
         }
@@ -29,7 +31,12 @@ public class EventParser {
             throw new InvalidEventException("NOT_AN_OBJECT", "top-level JSON is not an object");
         }
 
-        return new WikiEvent(
+        // Checked before validation: canary events have no wiki field
+        if ("canary".equals(n.at("/meta/domain").asText())) {
+            return Optional.empty();
+        }
+
+        return Optional.of(new WikiEvent(
                 parseUuid(n.at("/meta/id")),
                 parseInstant(n.at("/meta/dt")),
                 requiredText(n, "wiki"),
@@ -40,7 +47,7 @@ public class EventParser {
                 n.path("bot").asBoolean(false),
                 n.hasNonNull("minor") ? n.path("minor").asBoolean() : null,
                 intOrNull(n.at("/length/old")),
-                intOrNull(n.at("/length/new")));
+                intOrNull(n.at("/length/new"))));
     }
 
     private static UUID parseUuid(JsonNode node) {

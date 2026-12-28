@@ -6,6 +6,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
 
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
 
 @Component
@@ -25,8 +26,12 @@ public class RecentChangeConsumer {
 
     @KafkaListener(topics = "${app.topic}")
     public void onMessage(ConsumerRecord<String, String> record){
-        WikiEvent event = parser.parse(record.value());
-        int rows = repository.insertIgnoreDuplicate(event, record.partition(), record.offset());
+        Optional<WikiEvent> event = parser.parse(record.value());
+        if (event.isEmpty()) {
+            log.debug("Skipping canary event at {}-{}@{}", record.topic(), record.partition(), record.offset());
+            return;                                  // normal return, so the offset is committed
+        }
+        int rows = repository.insertIgnoreDuplicate(event.get(), record.partition(), record.offset());
 
         if (rows == 0) {
             duplicates.incrementAndGet();
