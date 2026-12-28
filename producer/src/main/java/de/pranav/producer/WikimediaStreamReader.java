@@ -22,6 +22,7 @@ import java.util.concurrent.atomic.AtomicLong;
 public class WikimediaStreamReader {
 
     private static final Logger log = LoggerFactory.getLogger(WikimediaStreamReader.class);
+    static final long INITIAL_BACKOFF_MS = 1_000;
 
     private final KafkaTemplate<String, String> kafka;
     private final ObjectMapper mapper = new ObjectMapper();
@@ -35,6 +36,7 @@ public class WikimediaStreamReader {
     private final AtomicLong failed = new AtomicLong();
     private volatile boolean running = true;
     private volatile Instant lastSuccessfulSend;
+    long backoffMs = INITIAL_BACKOFF_MS;             // only touched by the sse-reader thread
 
     public WikimediaStreamReader(KafkaTemplate<String, String> kafka,
                                  @Value("${app.topic}") String topic,
@@ -57,11 +59,9 @@ public class WikimediaStreamReader {
     }
 
     private void loop() {
-        long backoffMs = 1_000;
         while (running) {
             try {
                 streamOnce();
-                backoffMs = 1_000;               // connection ended normally, reset
             } catch (Exception e) {
                 log.warn("Stream error: {}. Reconnecting in {} ms", e.getMessage(), backoffMs);
             }
@@ -75,7 +75,7 @@ public class WikimediaStreamReader {
         }
     }
 
-    private void streamOnce() throws Exception {
+    void streamOnce() throws Exception {
         HttpRequest request = HttpRequest.newBuilder(URI.create(streamUrl))
                 .header("User-Agent", userAgent)
                 .header("Accept", "text/event-stream")
@@ -88,6 +88,7 @@ public class WikimediaStreamReader {
             throw new IllegalStateException("HTTP " + response.statusCode());
         }
         log.info("Connected to {}", streamUrl);
+        backoffMs = INITIAL_BACKOFF_MS;              // reset here: dropped streams end in an exception
 
         try (var lines = response.body()) {
             lines.forEach(this::handleLine);
