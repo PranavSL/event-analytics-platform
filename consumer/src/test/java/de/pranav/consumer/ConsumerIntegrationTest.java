@@ -1,6 +1,8 @@
 package de.pranav.consumer;
 
+import org.apache.kafka.clients.admin.AdminClient;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -17,7 +19,9 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.utility.DockerImageName;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 import java.util.UUID;
 
@@ -54,6 +58,9 @@ class ConsumerIntegrationTest {
 
     @Value("${app.dlt-topic}")
     String dltTopic;
+
+    @Value("${spring.kafka.consumer.group-id}")
+    String groupId;
 
     @Test
     void validEventIsStoredInPostgres() {
@@ -105,12 +112,47 @@ class ConsumerIntegrationTest {
         assertThat(stored).isZero();
     }
 
+    @Test
+    void canaryEventIsSkippedAndItsOffsetCommitted() throws Exception {
+        UUID canary = UUID.randomUUID();
+        String json = """
+                {"meta":{"id":"%s","dt":"2026-10-24T11:00:00Z","domain":"canary"},"type":"edit"}
+                """.formatted(canary);
+
+        var sent = kafkaTemplate.send(topic, json).get().getRecordMetadata();
+
+        try (AdminClient admin = AdminClient.create(
+                Map.<String, Object>of("bootstrap.servers", kafka.getBootstrapServers()))) {
+            var partition = new TopicPartition(sent.topic(), sent.partition());
+            await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
+                var committed = admin.listConsumerGroupOffsets(groupId)
+                        .partitionsToOffsetAndMetadata().get().get(partition);
+                assertThat(committed).isNotNull();
+                assertThat(committed.offset()).isGreaterThan(sent.offset());
+            });
+        }
+        assertThat(countEvents(canary)).isZero();
+
+        // A dead-lettered canary would come before this record in the single-partition DLT
+        String poison = "not-json-" + UUID.randomUUID();
+        kafkaTemplate.send(topic, "testwiki", poison);
+        assertThat(dltValuesUpTo(poison))
+                .anyMatch(value -> value.contains(poison))
+                .noneMatch(value -> value.contains(canary.toString()));
+    }
+
     private Integer countEvents(UUID id) {
         return jdbc.queryForObject(
                 "SELECT count(*) FROM wiki_events WHERE event_id = ?", Integer.class, id);
     }
 
     private boolean dltContains(String needle) {
+        return dltValuesUpTo(needle).stream().anyMatch(value -> value.contains(needle));
+    }
+
+    /** DLT values from the beginning up to the first one containing needle, or all seen within 20 s. */
+    private List<String> dltValuesUpTo(String needle) {
+        List<String> values = new ArrayList<>();
         Properties props = new Properties();
         props.put("bootstrap.servers", kafka.getBootstrapServers());
         props.put("group.id", "test-" + UUID.randomUUID());
@@ -123,13 +165,17 @@ class ConsumerIntegrationTest {
             long deadline = System.currentTimeMillis() + 20_000;
             while (System.currentTimeMillis() < deadline) {
                 for (var record : consumer.poll(Duration.ofMillis(500))) {
-                    if (record.value() != null && record.value().contains(needle)) {
-                        return true;
+                    if (record.value() == null) {
+                        continue;
+                    }
+                    values.add(record.value());
+                    if (record.value().contains(needle)) {
+                        return values;
                     }
                 }
             }
         }
-        return false;
+        return values;
     }
 
     private static String eventJson(UUID id) {
